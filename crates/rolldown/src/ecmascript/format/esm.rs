@@ -17,7 +17,10 @@ use super::{
 use crate::{
   ecmascript::ecma_generator::{RenderedModuleSource, RenderedModuleSources},
   types::generator::GenerateContext,
-  utils::chunk::render_chunk_exports::{render_chunk_exports, render_wrapped_entry_chunk},
+  utils::chunk::{
+    aggregator_external_import_path,
+    render_chunk_exports::{render_chunk_exports, render_wrapped_entry_chunk},
+  },
 };
 
 /// `carried_sources`: the inline common chunk records this file carries, finalized and printed
@@ -73,22 +76,27 @@ pub fn render_esm<'code>(
   // before anything of this file's own runs.
   render_inline_records(ctx, &mut source_joiner, carried_sources);
 
-  if let Some(entry_module) = ctx.chunk.entry_module(&ctx.link_output.module_table) {
-    if matches!(entry_module.exports_kind, ExportsKind::Esm) {
-      for importee_idx in ctx.chunk.entry_level_external_module_idx.iter().copied() {
-        let importee = &ctx.link_output.module_table[importee_idx];
-        if let Some(m) = importee.as_external() {
-          let ext_name = m.get_import_path(ctx.chunk, ctx.resolved_paths);
-          // The attributes are part of the external module in both modes, so every import and
-          // re-export of it carries them.
-          let with_clause = m.attributes.to_with_clause(ctx.options.charset.is_ascii());
-          source_joiner.append_source(concat_string!(
-            "export * from ",
-            to_ecma_string_literal(&ext_name, ctx.options.charset.is_ascii()),
-            with_clause.map(|attr| concat_string!(" ", attr)).unwrap_or_default(),
-            "\n"
-          ));
-        }
+  if !ctx.chunk.entry_level_external_module_idx.is_empty()
+    && ctx
+      .chunk
+      .entry_module(&ctx.link_output.module_table)
+      .is_none_or(|entry_module| matches!(entry_module.exports_kind, ExportsKind::Esm))
+  {
+    for importee_idx in ctx.chunk.entry_level_external_module_idx.iter().copied() {
+      let importee = &ctx.link_output.module_table[importee_idx];
+      if let Some(m) = importee.as_external() {
+        let ext_name =
+          aggregator_external_import_path(ctx.chunk_graph, ctx.chunk_idx, m, ctx.resolved_paths)
+            .unwrap_or_else(|| m.get_import_path(ctx.chunk, ctx.resolved_paths));
+        // The attributes are part of the external module in both modes, so every import and
+        // re-export of it carries them.
+        let with_clause = m.attributes.to_with_clause(ctx.options.charset.is_ascii());
+        source_joiner.append_source(concat_string!(
+          "export * from ",
+          to_ecma_string_literal(&ext_name, ctx.options.charset.is_ascii()),
+          with_clause.map(|attr| concat_string!(" ", attr)).unwrap_or_default(),
+          "\n"
+        ));
       }
     }
   }
@@ -209,11 +217,9 @@ fn render_esm_chunk_imports(ctx: &GenerateContext<'_>) -> Option<String> {
         continue;
       }
     };
-    let items = ctx
-      .chunk
-      .imports_from_other_chunks
-      .get(&exporter_id)
-      .expect("every chunk of `static_imports` is in `imports_from_other_chunks`");
+    let Some(items) = ctx.chunk.imports_from_other_chunks.get(&exporter_id) else {
+      continue;
+    };
     let importee_chunk = &ctx.chunk_graph.chunk_table[exporter_id];
     let mut default_alias = vec![];
     // Track seen canonical refs to avoid duplicate imports.
