@@ -3082,7 +3082,7 @@ export interface BindingPluginContextLoadOptions {
   moduleOptionsReceipt?: number
   /**
    * Load the source phase module of `rawId`. Only this option sets the phase: a
-   * `?rolldown-source` in `rawId` is a normal query.
+   * `?source` in `rawId` is a normal query.
    */
   sourcePhase?: boolean
 }
